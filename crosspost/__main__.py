@@ -21,6 +21,24 @@ EDGE_PATHS = (
     r"%LocalAppData%\Microsoft\Edge\Application\msedge.exe",
 )
 HEARTBEAT_GRACE = 180  # seconds without a heartbeat before the app closes itself
+FIRST_HEARTBEAT_GRACE = 60  # seconds to wait for the window to show up at all
+SLEEP_GAP = 30  # the loop ticks every second, so a longer gap means the PC was asleep
+
+
+class IdleWatch:
+    """Decides when the app may close itself after its window has gone away."""
+
+    def __init__(self, now: float):
+        self._since = now  # start of the current idle period
+        self._last_tick = now
+
+    def should_quit(self, now: float, beat: float | None, busy: bool) -> bool:
+        # Never quit during a post, and give the window time to check in again after the PC wakes up.
+        if busy or now - self._last_tick > SLEEP_GAP:
+            self._since = now
+        self._last_tick = now
+        grace = FIRST_HEARTBEAT_GRACE if beat is None else HEARTBEAT_GRACE
+        return now - max(self._since, beat or 0) > grace
 
 
 def find_edge() -> str | None:
@@ -81,7 +99,9 @@ def main(argv: list[str] | None = None) -> int:
     from .server import create_app
 
     app = create_app()
-    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning")
+    # log_config=None: uvicorn's own log setup needs a console, and the installed app has none.
+    # Its messages go through setup_logging() instead.
+    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", log_config=None)
     server = uvicorn.Server(config)
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
@@ -93,15 +113,14 @@ def main(argv: list[str] | None = None) -> int:
         open_window(url)
     print(f"CrossPost {__version__} running at {url}  (Ctrl+C to quit)")
 
-    started = time.time()
+    watch = IdleWatch(time.time())
+    jobs = app.state.services.jobs
     try:
         while thread.is_alive():
             time.sleep(1)
             if args.no_window:
                 continue
-            beat = app.state.last_heartbeat
-            # Close when the window has gone away: no heartbeat ever, or none for a while.
-            if (beat is None and time.time() - started > 60) or (beat and time.time() - beat > HEARTBEAT_GRACE):
+            if watch.should_quit(time.time(), app.state.last_heartbeat, jobs.busy()):
                 break
     except KeyboardInterrupt:
         pass

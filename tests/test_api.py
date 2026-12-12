@@ -244,3 +244,13 @@ def test_checks_are_skipped_with_a_notice_without_ffmpeg(client, monkeypatch):
     body = r.json()
     assert body["info"] is None and "FFmpeg" in body["notice"] and body["checks"]["youtube"]["status"] == "unknown"
     assert client.get("/api/state", headers=H).json()["ffmpeg"] is False
+
+
+def test_double_submit_creates_one_post(client, upload):
+    media = upload()
+    body = {"media_id": media["id"], "platforms": {"facebook": {"description": "x"}}, "request_id": "abc"}
+    client.post("/api/demo", headers=H, json={"enabled": True})
+    a, b = (client.post("/api/jobs", headers=H, json=body).json()["id"] for _ in range(2))
+    assert a == b
+    items = client.get("/api/history", headers=H).json()["items"]
+    assert [i["id"] for i in items] == [a] and "active" in items[0]

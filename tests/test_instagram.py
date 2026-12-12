@@ -154,3 +154,55 @@ def test_link_comes_from_permalink(session, vault, settings, video_file):
     happy_routes(session)
     assert ig.publish(video_file, {"caption": ""}, lambda *a, **k: None)["url"].startswith("https://www.instagram.com/reel/")
     assert session.find("GET", "/M1?fields=permalink")
+
+
+# ------------------------------------------------- Retry never posts twice ---
+def test_missing_link_after_publishing_is_still_a_success(session, vault, settings, video_file):
+    ig = make(session, vault, settings, [])
+    happy_routes(session)
+    session.route("GET", "/M1?fields=permalink")["queue"] = [FakeResp({"error": {"message": "temporary", "code": 2}}, 500)]
+    out = ig.publish(video_file, {"caption": "x"}, lambda *a, **k: None)
+    assert out["id"] == "M1" and out["url"] == "https://www.instagram.com/crimsyn/" and "live" in out["note"]
+
+
+def test_lost_publish_answer_is_checked_not_resent(session, vault, settings, video_file):
+    ig = make(session, vault, settings, [])
+    happy_routes(session, statuses=("FINISHED", "PUBLISHED"))
+    session.route("POST", f"/{IG}/media_publish")["queue"] = [requests.ReadTimeout("no answer")]
+    out = ig.publish(video_file, {"caption": "x"}, lambda *a, **k: None)
+    assert out["url"] == "https://www.instagram.com/crimsyn/"
+    assert len(session.find("POST", "media_publish")) == 1
+
+
+def test_retry_after_lost_answer_does_not_post_again(session, vault, settings, video_file):
+    ig = make(session, vault, settings, [])
+    # The publish answer is lost and so is the check after it (three tries); by the Retry the Reel is out.
+    happy_routes(session)
+    down = requests.ConnectionError("down")
+    session.route("GET", "fields=status_code")["queue"] = [
+        FakeResp({"status_code": "FINISHED"}), down, down, down, FakeResp({"status_code": "PUBLISHED"})]
+    session.route("POST", f"/{IG}/media_publish")["queue"] = [down]
+    details = {"caption": "x", "_resume": {}}
+    with pytest.raises(PlatformError):
+        ig.publish(video_file, details, lambda *a, **k: None)
+    ig.publish(video_file, details, lambda *a, **k: None)
+    assert len(session.find("POST", "media_publish")) == 1
+    assert len(session.find("POST", RUPLOAD)) == 1
+
+
+def test_retry_uploads_again_when_the_first_copy_was_rejected(session, vault, settings, video_file):
+    ig = make(session, vault, settings, [])
+    happy_routes(session, statuses=("ERROR", "ERROR", "FINISHED"))
+    details = {"caption": "x", "_resume": {}}
+    with pytest.raises(PlatformError):
+        ig.publish(video_file, details, lambda *a, **k: None)
+    assert ig.publish(video_file, details, lambda *a, **k: None)["id"] == "M1"
+    assert len(session.find("POST", RUPLOAD)) == 2 and len(session.find("POST", "media_publish")) == 1
+
+
+def test_retry_starts_over_for_a_different_account(session, vault, settings, video_file):
+    ig = make(session, vault, settings, [])
+    happy_routes(session, statuses=("FINISHED",))
+    details = {"caption": "x", "_resume": {"ig_id": "OTHER", "container_id": "OLD"}}
+    ig.publish(video_file, details, lambda *a, **k: None)
+    assert not session.find("GET", "/OLD") and details["_resume"]["container_id"] == "C1"

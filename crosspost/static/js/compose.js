@@ -25,6 +25,7 @@ function fresh() {
       facebook: { description: "" },
     },
     touched: { yt_title: false, yt_description: false, ig_caption: false, fb_description: false },
+    requestId: crypto.randomUUID(), publishing: false, // one id per post: the server ignores repeats
     mode: "edit", job: null, polling: null, convertPolling: null,
   };
 }
@@ -170,8 +171,11 @@ async function startConvert() {
 
 // ---------------------------------------------------------------- publish
 async function publish() {
+  if (S.publishing || S.mode !== "edit") return;
   const st = publishState();
   if (!st.ok) { focusFirstProblem(st); return; }
+  S.publishing = true;
+  refresh();
   const platforms = {};
   for (const p of st.on) {
     const d = { ...S.d[p] };
@@ -179,14 +183,17 @@ async function publish() {
     platforms[p] = d;
   }
   try {
-    S.job = await api.post("/api/jobs", { media_id: S.media.id, platforms });
+    S.job = await api.post("/api/jobs", { media_id: S.media.id, platforms, request_id: S.requestId });
   } catch (e) {
+    S.publishing = false;
+    refresh();
     if (e.data && e.data.fields) toast("Some fields need fixing.", { hint: Object.values(e.data.fields).flat().join(" ") });
     else toast(e.message, { hint: e.hint });
     return;
   }
+  S.publishing = false;
   S.mode = "run";
-  mountBody();
+  if (ui) mountBody();
   announce(`Publishing to ${st.on.length} platform${st.on.length === 1 ? "" : "s"}`);
   startPolling();
 }
@@ -659,8 +666,8 @@ function refresh() {
     A(status, h("strong", {}, n === 1 ? `Ready for ${PLATFORMS[st.on[0]].name}` : `Ready for ${n} platforms`),
       h("span", { class: "detail" }, st.on.map((p) => PLATFORMS[p].name).join(", ") + (st.worst.length ? `. ${names(st.worst)} may reject this video.` : "")));
   }
-  const btn = h("button", { class: "btn primary big", type: "button", id: "publish-btn", "aria-disabled": st.ok ? null : "true", onclick: publish },
-    icon("rocket-launch"), n ? `Publish to ${n} platform${n === 1 ? "" : "s"}` : "Publish", h("kbd", {}, "Ctrl Enter"));
+  const btn = h("button", { class: "btn primary big", type: "button", id: "publish-btn", "aria-disabled": st.ok && !S.publishing ? null : "true", onclick: publish },
+    icon("rocket-launch"), S.publishing ? "Starting..." : n ? `Publish to ${n} platform${n === 1 ? "" : "s"}` : "Publish", h("kbd", {}, "Ctrl Enter"));
   A(inner, status, h("div", { class: "bar-actions" }, btn));
 }
 

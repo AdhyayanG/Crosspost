@@ -48,6 +48,8 @@ function row(item, host, items) {
     } else if (r.status === "failed") {
       const e = r.error || {};
       body = h("div", { class: "h-err" }, chip("bad", "x-circle", "Failed"), " ", e.message || "Did not publish.", e.hint && h("div", { class: "dim" }, e.hint));
+    } else if (item.active) {
+      body = h("div", { class: "h-err" }, chip("accent", "hourglass", "Still publishing"), " Come back in a moment for the link.");
     } else {
       body = h("div", { class: "h-err" }, chip("", "hourglass", "Did not finish"), " The app was closed before this one finished.");
     }

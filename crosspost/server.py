@@ -57,16 +57,15 @@ class Services:
     def demo(self) -> bool:
         return bool(self.settings.get("demo"))
 
-    def publisher_for(self, name: str):
-        if self.demo:
+    def publisher_for(self, name: str, demo: bool):
+        """`demo` is the mode the job was created in, so a demo post can never turn into a real one."""
+        if demo:
             if name not in self._demo:
                 self._demo[name] = self._demo_factory(name)
             return self._demo[name]
         return {"youtube": self.youtube, "instagram": self.instagram, "facebook": self.facebook}[name]
 
     def mark_reconnect(self, platform: str) -> None:
-        if self.demo:
-            return
         if platform == "youtube":
             self.settings.set(youtube_needs_reconnect=True)
         else:
@@ -246,7 +245,7 @@ def create_app(services: Services | None = None, session_token: str | None = Non
             missing = [p for p in selected if not accounts[p]["connected"]]
             if missing:
                 return err("Connect these accounts first: " + ", ".join(missing) + ".", 409, missing=missing)
-        return svc.jobs.create(rec, selected)
+        return svc.jobs.create(rec, selected, str(body.get("request_id") or ""))
 
     @app.get("/api/jobs/{job_id}")
     def job_status(job_id: str):
@@ -267,7 +266,8 @@ def create_app(services: Services | None = None, session_token: str | None = Non
     # --------------------------------------------------------- history ---
     @app.get("/api/history")
     def history_list():
-        return {"items": svc.history.list()}
+        active = svc.jobs.active_ids()
+        return {"items": [{**item, "active": item["id"] in active} for item in svc.history.list()]}
 
     @app.get("/api/history/{job_id}/thumb")
     def history_thumb(job_id: str):

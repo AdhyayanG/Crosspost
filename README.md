@@ -76,12 +76,12 @@ Listens on 127.0.0.1:8765 only. A random session token is injected into the page
 
 - Graph API version `v26.0` (setting `graph_version`).
 - Port 8765; if another CrossPost is already running, the new one just opens a window on it.
-- Window: Edge `--app` mode; closes the server about 3 minutes after the window goes away.
+- Window: Edge `--app` mode; closes the server about 3 minutes after the window goes away, but never while a post is still running.
 - Shared caption pre-fills each tab until you edit that tab yourself; hashtags and mentions are counted per platform.
 - YouTube privacy defaults to public, "not made for kids"; the category defaults to Gaming (change it in the YouTube tab).
 - Instagram uses the Page token first, with one retry on the user token if Meta rejects it.
 - Upload retries: YouTube chunks 8 MB with exponential backoff; Meta resumes from `bytes_transfered`, max 3 tries; processing polled every 5 s, 10 min timeout.
-- Retry re-runs only the platform that failed.
+- Retry re-runs only the platform that failed. For Reels it first checks what the failed attempt already did, so it does not post twice. A demo post always stays a demo post.
 - "Make it fit everywhere": H.264 + AAC 48 kHz, 1080x1920, 30 fps max, MP4, faststart, letterboxed rather than cropped.
 - Dark theme only, one accent (crimson).
 - History keeps every post until you remove it.

@@ -145,3 +145,53 @@ def test_server_errors_are_retried(session, vault, settings, video_file):
                                   FakeResp({"video_id": "V1", "upload_url": UPLOAD}), FakeResp({"success": True})]
     fb.publish(video_file, {"_media": {"duration": 20}}, lambda *a, **k: None)
     assert 2 in sleeps
+
+
+# ------------------------------------------------- Retry never posts twice ---
+def finishes(session):
+    return [c for c in session.find("POST", "video_reels") if c["data"]["upload_phase"] == "finish"]
+
+
+def test_retry_after_failed_status_check_does_not_post_again(session, vault, settings, video_file):
+    fb = make(session, vault, settings, [])
+    down = requests.ConnectionError("down")
+    reel_routes(session, polls=[down, down, down, status("ready", "complete")])
+    details = {"_media": {"duration": 20}, "_resume": {}}
+    with pytest.raises(PlatformError):
+        fb.publish(video_file, details, lambda *a, **k: None)
+    assert fb.publish(video_file, details, lambda *a, **k: None)["url"] == "https://www.facebook.com/reel/V1"
+    assert len(session.find("POST", UPLOAD)) == 1 and len(finishes(session)) == 1
+
+
+def test_retry_finishes_the_same_reel_when_finish_was_refused(session, vault, settings, video_file):
+    fb = make(session, vault, settings, [])
+    reel_routes(session)
+    session.route("POST", f"/{PAGE}/video_reels")["queue"] = [
+        FakeResp({"video_id": "V1", "upload_url": UPLOAD}),
+        FakeResp({"error": {"message": "Too many calls", "code": 32}}, 400), FakeResp({"success": True})]
+    details = {"_media": {"duration": 20}, "_resume": {}}
+    with pytest.raises(PlatformError):
+        fb.publish(video_file, details, lambda *a, **k: None)
+    fb.publish(video_file, details, lambda *a, **k: None)
+    assert len(session.find("POST", UPLOAD)) == 1
+    assert [c["data"]["video_id"] for c in finishes(session)] == ["V1", "V1"]
+
+
+def test_retry_uploads_again_when_facebook_rejected_the_reel(session, vault, settings, video_file):
+    fb = make(session, vault, settings, [])
+    reel_routes(session, polls=[status("error", "error"), status("error", "error"), status("ready", "complete")])
+    start = FakeResp({"video_id": "V1", "upload_url": UPLOAD})
+    session.route("POST", f"/{PAGE}/video_reels")["queue"] = [start, FakeResp({"success": True}), start, FakeResp({"success": True})]
+    details = {"_media": {"duration": 20}, "_resume": {}}
+    with pytest.raises(PlatformError):
+        fb.publish(video_file, details, lambda *a, **k: None)
+    fb.publish(video_file, details, lambda *a, **k: None)
+    assert len(session.find("POST", UPLOAD)) == 2 and len(finishes(session)) == 2
+
+
+def test_long_video_with_lost_answer_says_to_check_the_page(session, vault, settings, video_file):
+    fb = make(session, vault, settings, [])
+    session.add("POST", f"/{PAGE}/videos", requests.ReadTimeout("no answer"))
+    with pytest.raises(PlatformError, match="did not confirm") as e:
+        fb.publish(video_file, {"_media": {"duration": 120}}, lambda *a, **k: None)
+    assert "Look at your Page first" in e.value.hint

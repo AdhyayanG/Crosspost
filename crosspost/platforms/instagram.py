@@ -6,7 +6,7 @@ import os
 import time
 
 from ..errors import PlatformError
-from .meta import GraphClient, MetaAuth, bytes_transferred, upload_with_resume
+from .meta import GraphClient, MetaAuth, bytes_transferred, resume_state, upload_with_resume
 
 log = logging.getLogger(__name__)
 
@@ -52,11 +52,13 @@ class Instagram:
     def _client(self) -> GraphClient:
         return GraphClient(self.meta.settings.get("graph_version"), self.session, self.sleep)
 
-    def _graph(self, method: str, path: str, params: dict | None = None, data: dict | None = None) -> dict:
+    def _graph(self, method: str, path: str, params: dict | None = None, data: dict | None = None,
+               retries: int = 2) -> dict:
         """Call with the Page token. If Meta rejects it, retry once with the long-lived user token."""
         while True:
             try:
-                return self._client().call(method, path, token=self._tokens[self._idx], params=params, data=data)
+                return self._client().call(method, path, token=self._tokens[self._idx], params=params, data=data,
+                                           retries=retries)
             except PlatformError as exc:
                 if exc.auth_like and self._idx + 1 < len(self._tokens):
                     log.info("Instagram call rejected the Page token; retrying with the user token")
@@ -90,9 +92,34 @@ class Instagram:
         user = self.meta.user_token()
         if user and user != self._tokens[0]:
             self._tokens.append(user)
-        self._idx = 0
-        size = os.path.getsize(video_path)
+        resume = resume_state(details, "ig_id", ig_id)
+        self._idx = min(resume.get("token_idx", 0), len(self._tokens) - 1)
 
+        # An earlier attempt may have uploaded, or even published, this Reel. Carry on from there.
+        container_id = resume.get("container_id")
+        if container_id:
+            progress_callback("processing", None)
+            if self._container_status(container_id).get("status_code") in ("ERROR", "EXPIRED"):
+                container_id = None  # never published and unusable, so a new upload is safe
+        if not container_id:
+            container_id = self._upload(video_path, ig_id, details, progress_callback)
+            resume.update(container_id=container_id, token_idx=self._idx)
+            progress_callback("processing", None)
+
+        media_id = None
+        if self._wait_until_finished(container_id) != "PUBLISHED":
+            progress_callback("publishing", None)
+            try:
+                # No automatic resend: if the answer gets lost, the container tells us whether it went out.
+                media_id = self._graph("POST", f"{ig_id}/media_publish", data={"creation_id": container_id}, retries=0)["id"]
+            except PlatformError:
+                if not self._was_published(container_id):
+                    raise
+        return self._result(media_id)
+
+    def _upload(self, video_path, ig_id: str, details: dict, progress_callback) -> str:
+        """Create the Reel container and send the file. Returns the container id."""
+        size = os.path.getsize(video_path)
         if self.check_limit:
             self._check_publishing_limit(ig_id)
 
@@ -116,32 +143,49 @@ class Instagram:
             self.session, self.sleep, upload_url, self._tokens[self._idx], video_path, size,
             lambda pct: progress_callback("uploading", pct), get_offset,
         )
+        return container_id
 
-        progress_callback("processing", None)
-        self._wait_until_finished(container_id)
+    def _result(self, media_id: str | None) -> dict:
+        """The Reel is live by now, so a missing link must not count as a failure."""
+        link = None
+        if media_id:
+            try:
+                link = self._graph("GET", media_id, params={"fields": "permalink"}).get("permalink")
+            except PlatformError:
+                log.warning("Instagram published the Reel but its link could not be read")
+        if link:
+            return {"url": link, "id": media_id}
+        username = self.meta.settings.get("meta_ig_username")
+        return {
+            "url": f"https://www.instagram.com/{username}/" if username else "https://www.instagram.com/",
+            "id": media_id,
+            "note": "The Reel is live, but Instagram did not return its link. This opens your profile instead.",
+        }
 
-        progress_callback("publishing", None)
-        published = self._graph("POST", f"{ig_id}/media_publish", data={"creation_id": container_id})
-        media_id = published["id"]
-        link = self._graph("GET", media_id, params={"fields": "permalink"}).get("permalink")
-        if not link:
-            raise PlatformError("Instagram published the Reel but did not return its link.", "Open Instagram to find the Reel.")
-        return {"url": link, "id": media_id}
+    def _container_status(self, container_id: str) -> dict:
+        return self._graph("GET", container_id, params={"fields": "status_code,status"})
 
-    def _wait_until_finished(self, container_id: str) -> None:
+    def _was_published(self, container_id: str) -> bool:
+        try:
+            return self._container_status(container_id).get("status_code") == "PUBLISHED"
+        except PlatformError:
+            return False
+
+    def _wait_until_finished(self, container_id: str) -> str:
+        """Returns FINISHED (ready to publish) or PUBLISHED (an earlier attempt already went through)."""
         waited = 0
         while True:
-            st = self._graph("GET", container_id, params={"fields": "status_code,status"})
+            st = self._container_status(container_id)
             code = st.get("status_code")
-            if code == "FINISHED":
-                return
+            if code in ("FINISHED", "PUBLISHED"):
+                return code
             if code in ("ERROR", "EXPIRED"):
                 detail = st.get("status") or "no details given"
                 raise PlatformError(f"Instagram could not process the video ({code}): {detail}", PROCESSING_HINT)
             if waited >= self.poll_timeout:
                 raise PlatformError(
                     "Instagram is still processing the video after 10 minutes.",
-                    "Press Retry in a few minutes. If it keeps happening, convert the video with Make it fit everywhere.",
+                    "Press Retry in a few minutes. CrossPost picks up this upload again instead of starting over.",
                 )
             self.sleep(self.poll_interval)
             waited += self.poll_interval

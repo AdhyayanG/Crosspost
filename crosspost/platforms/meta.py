@@ -122,6 +122,17 @@ def bytes_transferred(status_payload: dict) -> int:
     return 0
 
 
+def resume_state(details: dict, key: str, account_id: str) -> dict:
+    """What an earlier attempt of this post already did. Forgotten if the account was changed since."""
+    resume = details.get("_resume")
+    if resume is None:
+        resume = {}
+    if resume.get(key) != account_id:
+        resume.clear()
+        resume[key] = account_id
+    return resume
+
+
 class MetaAuth:
     """Connect flow for Instagram and Facebook Page, plus stored account details."""
 
