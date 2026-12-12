@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <title>CrossPost</title>
+  <rect width="512" height="512" rx="116" fill="#c9243f"/>
+  <path d="M92 160 L216 256 L92 352 Z" fill="#fff" stroke="#fff" stroke-width="48" stroke-linejoin="round"/>
+  <path d="M414 98 L240 256 L414 414 M240 256 H424" fill="none" stroke="#fff" stroke-width="54" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

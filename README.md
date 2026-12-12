@@ -1,3 +1,5 @@
+<img src="assets/crosspost.png" width="96" alt="CrossPost logo">
+
 # CrossPost
 
 Post one video to your own YouTube channel, Instagram (as a Reel) and Facebook Page (as a Reel), then get the three links back. Windows desktop app, official APIs only, one user, your own accounts.
