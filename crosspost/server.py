@@ -303,6 +303,11 @@ def create_app(services: Services | None = None, session_token: str | None = Non
         svc.youtube.start_connect()
         return svc.accounts()
 
+    @app.post("/api/accounts/youtube/cancel")
+    def yt_cancel():
+        svc.youtube.cancel_connect()
+        return svc.accounts()
+
     @app.post("/api/accounts/youtube/disconnect")
     def yt_disconnect(body: dict = Body(default={})):
         (svc.youtube.forget_keys if body.get("forget_keys") else svc.youtube.disconnect)()
@@ -325,6 +330,11 @@ def create_app(services: Services | None = None, session_token: str | None = Non
         except PlatformError as exc:
             return platform_err(exc, 409)
         return {"url": url, "accounts": svc.accounts()}
+
+    @app.post("/api/accounts/meta/cancel")
+    def meta_cancel():
+        svc.meta.cancel()
+        return svc.accounts()
 
     @app.get("/api/meta/callback", response_class=HTMLResponse)
     def meta_callback(code: str | None = None, state: str | None = None, error: str | None = None):

@@ -5,6 +5,7 @@ import http.client
 import json
 import logging
 import socket
+import threading
 import time
 from pathlib import Path
 
@@ -19,6 +20,7 @@ SCOPES = [
 CHUNK_SIZE = 8 * 1024 * 1024
 RETRIABLE_STATUS = {500, 502, 503, 504}
 MAX_RETRIES = 8
+LOGIN_TIMEOUT = 600  # seconds to finish the Google sign-in page
 
 EXPIRY_HINT = (
     "Google signs you out every 7 days while your Google Cloud app is in Testing mode. "
@@ -33,6 +35,12 @@ def youtube_url(video_id: str, media: dict | None) -> str:
     if w and h and d is not None and h >= w and d <= 180:
         return f"https://youtube.com/shorts/{video_id}"
     return f"https://www.youtube.com/watch?v={video_id}"
+
+
+def _free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
 
 
 def _retriable_exceptions():
@@ -83,8 +91,13 @@ class YouTube:
         self._service_factory = service_factory
         self._flow_factory = flow_factory
         self._media_upload_factory = media_upload_factory
-        self.connecting = False
         self.last_error = ""
+        self._lock = threading.RLock()
+        self._login: dict | None = None  # the sign-in we are waiting for
+
+    @property
+    def connecting(self) -> bool:
+        return self._login is not None
 
     # ------------------------------------------------------------- setup ---
     def save_client_secret(self, text: str) -> None:
@@ -110,8 +123,10 @@ class YouTube:
         return json.loads(raw)
 
     # ----------------------------------------------------------- connect ---
-    def connect(self) -> dict:
-        """Opens the browser for consent (loopback redirect) and stores the token."""
+    def connect(self, login: dict | None = None) -> dict:
+        """Opens the browser for consent (loopback redirect) and stores the token.
+
+        `login` is set by start_connect(). If it was cancelled or replaced meanwhile, the result is dropped."""
         cfg = self._client_config()
         if self._flow_factory:
             flow = self._flow_factory(cfg, SCOPES)
@@ -120,11 +135,14 @@ class YouTube:
 
             flow = InstalledAppFlow.from_client_config(cfg, SCOPES)
         creds = flow.run_local_server(
-            port=0, open_browser=True, prompt="consent",
+            port=login["port"] if login else 0, open_browser=True, prompt="consent", timeout_seconds=LOGIN_TIMEOUT,
             authorization_prompt_message="",
             success_message="CrossPost is connected to YouTube. You can close this tab.",
         )
-        self.vault.set("youtube_token", creds.to_json())
+        with self._lock:
+            if login is not None and self._login is not login:
+                return self.status()
+            self.vault.set("youtube_token", creds.to_json())
         name = self._fetch_channel_name(creds)
         self.settings.set(youtube_channel=name, youtube_needs_reconnect=False)
         return self.status()
@@ -149,25 +167,49 @@ class YouTube:
         return items[0]["snippet"]["title"]
 
     def start_connect(self) -> None:
-        """Run connect() on a background thread so the UI can poll."""
-        import threading
+        """Run connect() on a background thread so the UI can poll.
 
-        if self.connecting:
-            return
-        self.connecting, self.last_error = True, ""
+        Nothing tells us when the sign-in page is closed, so starting again replaces the sign-in we were waiting for."""
+        with self._lock:
+            self.cancel_connect()
+            login = {"port": _free_port()}
+            self._login = login
+        started = time.monotonic()
 
         def run():
+            error = ""
             try:
-                self.connect()
+                self.connect(login)
             except PlatformError as exc:
-                self.last_error = exc.message
+                error = exc.message
             except Exception as exc:
-                log.exception("YouTube connect failed")
-                self.last_error = f"Sign-in did not finish: {exc}"
+                if self._login is not login:
+                    return  # cancelled, so this is expected
+                if time.monotonic() - started >= LOGIN_TIMEOUT:
+                    error = "The Google sign-in was not finished in time. Press Connect YouTube to try again."
+                else:
+                    log.exception("YouTube connect failed")
+                    error = f"Sign-in did not finish: {exc}"
             finally:
-                self.connecting = False
+                with self._lock:
+                    if self._login is login:
+                        self._login, self.last_error = None, error
 
         threading.Thread(target=run, daemon=True).start()
+
+    def cancel_connect(self) -> None:
+        """Stop waiting for a sign-in, for example because its page was closed."""
+        with self._lock:
+            login, self._login = self._login, None
+            self.last_error = ""
+        if login:
+            # An empty request makes the waiting listener stop, so the old page cannot connect any more.
+            try:
+                with socket.create_connection(("127.0.0.1", login["port"]), timeout=1) as s:
+                    s.sendall(b"GET / HTTP/1.0\r\n\r\n")
+                    s.recv(1)
+            except OSError:
+                pass
 
     # ------------------------------------------------------- credentials ---
     def get_credentials(self):

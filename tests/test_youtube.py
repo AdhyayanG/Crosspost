@@ -1,4 +1,8 @@
 import json
+import socket
+import threading
+import time
+import urllib.parse
 
 import httplib2
 import pytest
@@ -192,3 +196,95 @@ def test_refresh_failure_marks_reconnect_and_explains_testing_mode(vault, settin
     assert e.value.reconnect and "7 days" in e.value.hint and "Testing" in e.value.hint
     st = yt.status()
     assert st["needs_reconnect"] and not st["connected"] and "7 days" in st["message"]
+
+
+# ------------------------------------------------- abandoned sign-in page ---
+LOGIN_CLIENT = json.dumps({"installed": {
+    "client_id": "id", "client_secret": "s", "redirect_uris": ["http://localhost"],
+    "auth_uri": "https://accounts.google.com/o/oauth2/auth", "token_uri": "https://oauth2.googleapis.com/token"}})
+
+
+def wait_for(check, seconds=5.0):
+    end = time.time() + seconds
+    while time.time() < end:
+        if check():
+            return True
+        time.sleep(0.02)
+    return False
+
+
+def listening(url):
+    """Is the sign-in page's way back into CrossPost still open?"""
+    port = urllib.parse.urlparse(urllib.parse.parse_qs(urllib.parse.urlparse(url).query)["redirect_uri"][0]).port
+    with socket.socket() as s:
+        try:
+            s.bind(("127.0.0.1", port))
+            return False
+        except OSError:
+            return True
+
+
+@pytest.fixture
+def login(vault, settings, monkeypatch):
+    """A YouTube with the real Google login flow, where the opened sign-in pages are never finished."""
+    opened = []
+
+    class Browser:
+        def open(self, url, **kw):
+            opened.append(url)
+
+    monkeypatch.setattr("webbrowser.get", lambda *a: Browser())
+    yt = YouTube(vault, settings)
+    yt.save_client_secret(LOGIN_CLIENT)
+    yield yt, opened
+    yt.cancel_connect()
+
+
+def test_connect_again_after_closing_the_sign_in_page(login):
+    yt, opened = login
+    yt.start_connect()
+    assert wait_for(lambda: len(opened) == 1) and yt.status()["connecting"]
+    yt.start_connect()
+    assert wait_for(lambda: len(opened) == 2) and yt.status()["connecting"]
+    assert wait_for(lambda: not listening(opened[0])) and listening(opened[1])
+    assert yt.status()["error"] == ""
+
+
+def test_cancel_sign_in(login):
+    yt, opened = login
+    yt.start_connect()
+    assert wait_for(lambda: len(opened) == 1)
+    yt.cancel_connect()
+    s = yt.status()
+    assert not s["connecting"] and s["error"] == "" and not s["connected"]
+    assert wait_for(lambda: not listening(opened[0]))
+    assert yt.status()["error"] == ""
+
+
+def test_sign_in_gives_up_after_a_while(login, monkeypatch):
+    yt, _ = login
+    monkeypatch.setattr(yt_mod, "LOGIN_TIMEOUT", 0.2)
+    yt.start_connect()
+    assert wait_for(lambda: not yt.connecting)
+    assert "not finished in time" in yt.status()["error"]
+
+
+def test_replaced_sign_in_cannot_connect(vault, settings):
+    gate = threading.Event()
+
+    class Creds:
+        def to_json(self):
+            return "{}"
+
+    class Flow:
+        def run_local_server(self, **kw):
+            gate.wait(5)
+            return Creds()
+
+    yt = YouTube(vault, settings, flow_factory=lambda cfg, scopes: Flow())
+    yt.save_client_secret(LOGIN_CLIENT)
+    yt.start_connect()
+    yt.cancel_connect()
+    gate.set()
+    time.sleep(0.2)
+    assert not vault.has("youtube_token") and not yt.status()["connected"]

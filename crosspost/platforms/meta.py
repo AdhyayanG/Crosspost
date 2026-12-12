@@ -194,6 +194,11 @@ class MetaAuth:
         self.opener(url)
         return url
 
+    def cancel(self) -> None:
+        """Stop waiting for a login, for example because its page was closed. The old page stops working."""
+        self._state, self.connecting, self.error = None, False, ""
+        self._pending, self._pending_user_token = [], ""
+
     def handle_callback(self, code: str | None, state: str | None, error: str | None = None) -> dict:
         """Called by /api/meta/callback. Returns {"status": "connected"|"choose"}."""
         try:
@@ -278,6 +283,9 @@ class MetaAuth:
         return self.vault.get("meta_user_token")
 
     def status(self) -> dict:
+        if self.connecting and self._state and time.time() - self._state[1] > STATE_TTL:
+            self._state, self.connecting = None, False
+            self.error = "The Facebook login was not finished in time. Press Connect to try again."
         connected = self.vault.has("meta_page_token") and bool(self.settings.get("meta_page_id"))
         needs = bool(self.settings.get("meta_needs_reconnect")) and connected
         ig_user = self.settings.get("meta_ig_username")

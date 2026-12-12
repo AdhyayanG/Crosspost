@@ -86,13 +86,14 @@ function youtubePanel(s) {
       h("div", { class: "row" },
         h("button", { class: "btn small", type: "button", onclick: () => fileInput.click() }, icon("upload-simple"), s.configured ? "Replace client_secret.json" : "Load client_secret.json"),
         fileInput,
-        h("button", { class: "btn primary small", type: "button", disabled: !s.configured || s.connecting,
-          onclick: () => act(() => api.post("/api/accounts/youtube/connect"), null) }, icon("plug"), s.needs_reconnect ? "Reconnect" : "Connect YouTube"))));
+        h("button", { class: "btn primary small", type: "button", disabled: !s.configured,
+          onclick: () => act(() => api.post("/api/accounts/youtube/connect"), null) }, icon("plug"), s.connecting ? "Open sign-in again" : s.needs_reconnect ? "Reconnect" : "Connect YouTube"),
+        s.connecting && h("button", { class: "btn small", type: "button", onclick: () => act(() => api.post("/api/accounts/youtube/cancel")) }, "Cancel"))));
   }
   const banner = s.needs_reconnect && h("div", { class: "notice", role: "alert" }, icon("warning"),
     h("div", {}, h("strong", {}, "YouTube needs you to sign in again. "), s.message));
   const err = s.error && h("div", { class: "error-text", role: "alert" }, icon("warning"), s.error);
-  const connectingNote = s.connecting && h("div", { class: "notice", role: "status" }, icon("circle-notch", "spin"), "A Google sign-in page opened in your browser. Finish it there, then come back.");
+  const connectingNote = s.connecting && h("div", { class: "notice", role: "status" }, icon("circle-notch", "spin"), "A Google sign-in page opened in your browser. Finish it there, then come back. Closed it? Press Open sign-in again.");
   return h("section", { class: "panel" },
     h("div", { class: "acct-head" }, h("h2", {}, glyph("youtube"), "YouTube"), statusChip(s)),
     h("div", { class: "section stack" }, banner, connectingNote, err, h("div", { class: "acct-lines" }, lines),
@@ -133,7 +134,7 @@ function metaPanel(a) {
     "This Page has no linked Instagram professional account. Switch Instagram to a Creator or Business account, link it to the Page in Page settings, then reconnect."));
   if (m.needs_reconnect) notice.push(h("div", { class: "notice", role: "alert" }, icon("warning"), "Meta no longer accepts your login. Press Connect to sign in again."));
   if (m.error) notice.push(h("div", { class: "error-text", role: "alert" }, icon("warning"), m.error));
-  if (m.connecting && !m.error && !pickers.length) notice.push(h("div", { class: "notice", role: "status" }, icon("circle-notch", "spin"), "A Facebook login page opened in your browser. Finish it there, then come back."));
+  if (m.connecting && !m.error && !pickers.length) notice.push(h("div", { class: "notice", role: "status" }, icon("circle-notch", "spin"), "A Facebook login page opened in your browser. Finish it there, then come back. Closed it? Press Open login again."));
 
   const secret = h("input", { class: "input mono", id: "m-secret", type: form.showSecret ? "text" : "password", autocomplete: "off", spellcheck: false,
     value: form.appSecret, placeholder: m.configured ? "Saved. Leave blank to keep it." : "App Secret", oninput: (e) => { form.appSecret = e.target.value; } });
@@ -150,8 +151,9 @@ function metaPanel(a) {
       h("div", { class: "help" }, "If set, Meta uses this configuration's permissions instead of the scopes CrossPost asks for.")),
     h("div", { class: "row wrap" },
       h("button", { class: "btn", type: "submit" }, "Save app keys"),
-      h("button", { class: "btn primary", type: "button", disabled: !m.configured || m.connecting, onclick: connectMeta },
-        icon("plug"), connected ? "Reconnect" : "Connect Facebook and Instagram"),
+      h("button", { class: "btn primary", type: "button", disabled: !m.configured, onclick: connectMeta },
+        icon("plug"), m.connecting ? "Open login again" : connected ? "Reconnect" : "Connect Facebook and Instagram"),
+      m.connecting && h("button", { class: "btn", type: "button", onclick: () => act(() => api.post("/api/accounts/meta/cancel")) }, "Cancel"),
       connected && h("button", { class: "btn", type: "button", onclick: () => act(() => api.post("/api/accounts/meta/disconnect", {})) }, "Disconnect")));
 
   const tokenBox = h("details", { class: "setup" }, h("summary", {}, "No luck with the login window? Paste a user access token", icon("caret-down")),

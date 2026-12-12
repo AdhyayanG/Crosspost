@@ -136,3 +136,26 @@ def test_setup_validation(session, vault, settings):
         meta.save_app("123", "")
     with pytest.raises(PlatformError, match="not set up"):
         meta.authorize_url()
+
+
+def test_login_can_be_cancelled_or_started_again(session, vault, settings):
+    opened = []
+    meta = make(session, vault, settings, opened)
+    meta.start()
+    meta.start()
+    assert len(opened) == 2 and meta.status()["connecting"]
+    with pytest.raises(PlatformError):  # the first page was replaced
+        meta.handle_callback("CODE", state_of(opened[0]))
+    meta.start()
+    meta.cancel()
+    assert not meta.status()["connecting"] and meta.status()["error"] == ""
+    with pytest.raises(PlatformError):
+        meta.handle_callback("CODE", state_of(opened[2]))
+
+
+def test_unfinished_login_expires(session, vault, settings):
+    meta = make(session, vault, settings)
+    meta.start()
+    meta._state = (meta._state[0], 0)
+    s = meta.status()
+    assert not s["connecting"] and "not finished in time" in s["error"]
